@@ -45,6 +45,43 @@ class ChunkedBodyTests(unittest.TestCase):
             self.read(b'')
 
 
+class KeepWarmTests(unittest.TestCase):
+    """A phone that rebooted keeps listing no receivers until it is woken again."""
+
+    def looking(self):
+        instance = engine.Looking(mock.Mock(), None, None)
+        beacon = mock.Mock()
+        beacon.on = True
+        beacon.repulse.return_value = True
+        instance._beacon = beacon
+        return instance, beacon
+
+    def test_rotates_the_advertisement_while_nobody_answers(self):
+        instance, beacon = self.looking()
+        instance._keep_warm()
+        self.assertEqual(beacon.repulse.call_count, 1)
+
+    def test_stays_put_once_a_receiver_answered(self):
+        instance, beacon = self.looking()
+        peer = engine.Peer('fe80::1', 8770)
+        peer.name = 'Phone'
+        instance._peers['fe80::1'] = peer
+        instance._keep_warm()
+        self.assertEqual(beacon.repulse.call_count, 0)
+
+    def test_stays_put_during_a_transfer(self):
+        instance, beacon = self.looking()
+        instance.keep_alive('fe80::1', 30)
+        instance._keep_warm()
+        self.assertEqual(beacon.repulse.call_count, 0)
+
+    def test_the_rotation_is_throttled(self):
+        instance, beacon = self.looking()
+        instance._keep_warm()
+        instance._keep_warm()
+        self.assertEqual(beacon.repulse.call_count, 1)
+
+
 class LinkExtractionTests(unittest.TestCase):
     def test_plain_web_link(self):
         ask = {'TransferType': {'links': True}, 'Items': ['https://example.org/page']}

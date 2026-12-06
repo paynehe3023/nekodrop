@@ -2423,3 +2423,86 @@ _hook('engine.py', [
         '                               self.scope, urls=urls or None)' + NL,
     ),
 ], 'sender.deliver_urls(', 'native AirDrop URL sending')
+
+# A phone that has rebooted, or lost AWDL sync, keeps listing no receivers even
+# though the PC keeps announcing itself over mDNS: iOS's sharingd drops a peer
+# whose Bluetooth advertisement never changes and which it cannot reach, and a
+# fresh advertising edge makes it look again.  While this PC is looking and no
+# receiver has answered, rotate the advertisement (the 2.5 s gap is skipped
+# during a transfer) instead of advertising once and waiting.
+_keep_warm = NL.join([
+    '    def _keep_warm(self):',
+    '        """nekodrop: while this PC is looking and nobody has answered, rotate the',
+    '        Bluetooth advertisement.  iOS\'s sharingd drops a receiver from the AirDrop',
+    '        sheet when the advertisement it woke for never changes and it hears',
+    '        nothing back, and a new advertisement makes it look again; a single',
+    '        advertising edge is not enough on a phone that has rebooted or lost AWDL',
+    '        sync."""',
+    '        with self._lock:',
+    '            if any(peer.name for peer in self._peers.values()):',
+    '                return',
+    '            now = time.monotonic()',
+    '            if any(now < deadline for deadline in self._hold_until.values()):',
+    '                return  # a transfer is under way: no gap now',
+    "        self.repulse_beacon('looking_keepalive')",
+    '',
+    '',
+])
+_hook('engine.py', [
+    (
+        'BEACON_REPULSE_COOLDOWN_S = 15.0  # nekodrop: min gap between BLE re-pulses' + NL,
+        'BEACON_REPULSE_COOLDOWN_S = 20.0  # nekodrop: min gap between BLE re-pulses' + NL +
+        '# nekodrop: unanswered probes in a row before the advertisement is rotated again.' + NL +
+        'UNREACHABLE_REPULSE_AFTER = 3' + NL,
+    ),
+    (
+        '        self._last_repulse = 0.0' + NL,
+        '        self._last_repulse = 0.0' + NL +
+        '        self._misses = {}  # nekodrop: key -> probes unanswered in a row' + NL,
+    ),
+    (
+        '                    while not stop.is_set():' + NL +
+        '                        browser.poll()' + NL +
+        '                        self._reconcile(browser.instances.devices(PEER_SILENCE_SECONDS),' + NL +
+        '                                        scope, stop)' + NL,
+        '                    while not stop.is_set():' + NL +
+        '                        browser.poll()' + NL +
+        '                        located = browser.instances.devices(PEER_SILENCE_SECONDS)' + NL +
+        '                        self._reconcile(located, scope, stop)' + NL +
+        '                        self._keep_warm()' + NL,
+    ),
+    (
+        '    def _reconcile(self, located, scope, stop):' + NL,
+        _keep_warm + '    def _reconcile(self, located, scope, stop):' + NL,
+    ),
+    (
+        '        except sender.Unreachable as error:' + NL +
+        "            logging.info('a receiver at %s does not answer yet: %s', peer.address, error)" + NL +
+        '            found = False' + NL +
+        "            if not stop.is_set() and ('10061' in str(error) or 'refused' in str(error).lower()):" + NL +
+        "                self.repulse_beacon('refused')" + NL,
+        '        except sender.Unreachable as error:' + NL +
+        "            logging.info('a receiver at %s does not answer yet: %s', peer.address, error)" + NL +
+        '            found = False' + NL +
+        "            refused = '10061' in str(error) or 'refused' in str(error).lower()" + NL +
+        '            if not stop.is_set():' + NL +
+        '                if refused:' + NL +
+        "                    self.repulse_beacon('refused')" + NL +
+        '                else:' + NL +
+        '                    # Heard over mDNS but not answering on its port: the same' + NL +
+        '                    # dead AWDL wake that makes a phone list no receivers.' + NL +
+        '                    with self._lock:' + NL +
+        '                        self._misses[key] = self._misses.get(key, 0) + 1' + NL +
+        '                        misses = self._misses[key]' + NL +
+        '                    if misses >= UNREACHABLE_REPULSE_AFTER:' + NL +
+        "                        if self.repulse_beacon('unreachable'):" + NL +
+        '                            with self._lock:' + NL +
+        '                                self._misses[key] = 0' + NL,
+    ),
+    (
+        '            peer.shy = found is None' + NL,
+        '            peer.shy = found is None' + NL +
+        '            if found:' + NL +
+        '                self._misses.pop(key, None)' + NL,
+    ),
+], '_keep_warm', 'rotate the Bluetooth advertisement while looking')
