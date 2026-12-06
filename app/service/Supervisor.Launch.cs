@@ -343,29 +343,30 @@ public sealed partial class Supervisor
         }
         if (_cfg.StableAwdlAddress)
         {
-            if (AwdldTakesFixedAddress(exe)) args = [.. args, "-a", StableAwdlMac()];
+            if (AwdldTakesFixedAddress(exe)) args = [.. args, "-a", StableAwdlMac(_cfg)];
             else Say("awdld does not take -a (built from source?): the AWDL address changes every run");
         }
         _awdld = Spawn(exe, args, OnAwdldLine);
     }
 
     /// <summary>
-    /// The AWDL address this machine uses for this boot (#142): a random one per run
-    /// changes the link-local IPv6 address, and every peer's neighbour and mDNS caches
-    /// then point at an address that no longer exists. Derived from the MachineGuid, the
-    /// system volume serial and the boot time, so it stays the same while Windows runs
-    /// and differs on the next boot: Apple devices rotate their AWDL address for the same
-    /// reason, and a PC that never changes it could be followed. 64-bit FNV-1a over the
-    /// three, locally administered and unicast, never a real card's address.
+    /// The AWDL address this machine uses (#142): a random one per run changes the
+    /// link-local IPv6 address, and every peer's neighbour and mDNS caches then point
+    /// at an address that no longer exists. Derived from the MachineGuid, the system
+    /// volume serial and a salt this PC keeps in its settings, so it also survives a
+    /// reboot: an Apple device caches the peer it saw, and an address that changes at
+    /// every boot leaves that cache pointing at nothing until the phone is restarted.
+    /// 64-bit FNV-1a over the three, locally administered and unicast, never a real
+    /// card's address.  Deleting AwdlAddressSalt from the settings picks a new one.
     /// </summary>
-    static string StableAwdlMac()
+    static string StableAwdlMac(ServiceConfig cfg)
     {
         if (_stableAwdlMac is { } known) return known;
-        var input = new System.Text.StringBuilder();
+        var guid = new System.Text.StringBuilder();
         try
         {
             using var key = Microsoft.Win32.Registry.LocalMachine.OpenSubKey(@"SOFTWARE\Microsoft\Cryptography");
-            input.Append(key?.GetValue("MachineGuid") as string ?? "");
+            guid.Append(key?.GetValue("MachineGuid") as string ?? "");
         }
         catch (Exception) { }
         uint serial = 0;
@@ -375,17 +376,26 @@ public sealed partial class Supervisor
                 serial = 0;
         }
         catch (Exception) { }
-        input.Append(serial.ToString("x8"));
-        /* Boot time: the same for every start of awdld in this Windows session. */
-        long bootSeconds = (DateTime.UtcNow - TimeSpan.FromMilliseconds(Environment.TickCount64)).Ticks /
-                           TimeSpan.TicksPerSecond;
-        input.Append(bootSeconds.ToString("x16"));
-        ulong hash = 14695981039346656037UL;
-        foreach (char c in input.ToString()) hash = (hash ^ (byte)c) * 1099511628211UL;
-        string mac = $"02:{(hash >> 32) & 0xff:x2}:{(hash >> 24) & 0xff:x2}:{(hash >> 16) & 0xff:x2}:" +
-                     $"{(hash >> 8) & 0xff:x2}:{hash & 0xff:x2}";
+        if (string.IsNullOrEmpty(cfg.AwdlAddressSalt))
+        {
+            cfg.AwdlAddressSalt = Convert.ToHexString(
+                System.Security.Cryptography.RandomNumberGenerator.GetBytes(16)).ToLowerInvariant();
+            try { cfg.Save(); }
+            catch (Exception) { }  /* still stable for this session */
+        }
+        string mac = AwdlAddressFor(guid.ToString(), serial, cfg.AwdlAddressSalt);
         _stableAwdlMac = mac;
         return mac;
+    }
+
+    /// <summary>The address AwdlAddressFor derives; pure, so --selftest can check it.</summary>
+    internal static string AwdlAddressFor(string machineGuid, uint volumeSerial, string salt)
+    {
+        string input = machineGuid + volumeSerial.ToString("x8") + salt;
+        ulong hash = 14695981039346656037UL;
+        foreach (char c in input) hash = (hash ^ (byte)c) * 1099511628211UL;
+        return $"02:{(hash >> 32) & 0xff:x2}:{(hash >> 24) & 0xff:x2}:{(hash >> 16) & 0xff:x2}:" +
+               $"{(hash >> 8) & 0xff:x2}:{hash & 0xff:x2}";
     }
     static string? _stableAwdlMac;
 

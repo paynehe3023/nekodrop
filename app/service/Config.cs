@@ -78,6 +78,14 @@ public sealed class ServiceConfig
     /// </summary>
     public bool StableAwdlAddress { get; set; } = true;
     /// <summary>
+    /// The value that keeps this PC's AWDL address the same across reboots (see
+    /// Supervisor.Launch's AwdlAddressFor). Filled on first use and never changed
+    /// afterwards, so an Apple device that has seen this PC keeps reaching it
+    /// instead of holding on to the address of the previous boot; deleting it makes
+    /// the next start pick a new address.
+    /// </summary>
+    public string AwdlAddressSalt { get; set; } = "";
+    /// <summary>
     /// Experimental station data-plane acceleration. It turns on both Intel
     /// RX Block Ack reordering (sta.conf ba=1) and the two TAP writer threads
     /// (sta.conf tap_writers=2). Off by default: it can raise multi-connection
