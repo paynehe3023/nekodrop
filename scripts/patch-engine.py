@@ -1583,9 +1583,13 @@ _hook('engine.py', [
         '        self._say(True)' + NL,
         "        logging.info('receiving as %s on port %d into %s', self.settings.name," + NL +
         "                     self.settings.port, self.settings.dest)" + NL +
-        "        if os.environ.get('NEKODROP_BLE_STANDBY') == '1':" + NL +
+        "        if os.environ.get('NEKODROP_BLE_STANDBY', '1') != '0':" + NL +
         '            try:' + NL +
-        "                self.beacon = sender.Beacon(standby_pulse=0, role='standby')" + NL +
+        '                # Renewed on the same timer as the looking beacon: an' + NL +
+        '                # advertisement that never changes goes stale and iOS stops' + NL +
+        '                # listing the PC.' + NL +
+        "                self.beacon = sender.Beacon(standby_pulse=int(BEACON_ROTATE_SECONDS)," + NL +
+        "                                            role='standby')" + NL +
         '                self.beacon.__enter__()' + NL +
         '            except Exception as error:  # noqa: BLE001' + NL +
         "                logging.warning('standby beacon failed: %s', error)" + NL +
@@ -1615,6 +1619,14 @@ _hook('sender.py', [
     (
         'import subprocess' + NL,
         'import subprocess' + NL + 'import tempfile' + NL + 'import threading' + NL,
+    ),
+    (
+        "BEACON_READY = 'advertising'" + NL,
+        "BEACON_READY = 'advertising'" + NL +
+        '# How long the advertisement stays down when it is renewed.  iOS needs the' + NL +
+        '# off-then-on edge, but the PC cannot be found while it is dark, so keep the' + NL +
+        '# gap short: with a long one the device drops the PC and adds it again.' + NL +
+        'BEACON_GAP_MS = 1000' + NL,
     ),
     (
         'class Beacon:' + NL +
@@ -1716,6 +1728,9 @@ _hook('sender.py', [
         '            env = os.environ.copy()' + NL +
         "            env['NEKODROP_BEACON_PULSE'] = self._pulse_file" + NL +
         "            env['NEKODROP_BEACON_MODE'] = self._mode_file" + NL +
+        '            # A short silent gap: long enough for iOS to see a new advertising' + NL +
+        '            # edge, short enough that the PC does not vanish from its list.' + NL +
+        "            env['NEKODROP_BEACON_GAP_MS'] = str(BEACON_GAP_MS)" + NL +
         '            if self._standby_pulse > 0:' + NL +
         "                env['NEKODROP_BEACON_STANDBY_S'] = str(self._standby_pulse)" + NL +
         '            else:' + NL +
@@ -2426,24 +2441,34 @@ _hook('engine.py', [
 
 # A phone that has rebooted, or lost AWDL sync, keeps listing no receivers even
 # though the PC keeps announcing itself over mDNS: iOS's sharingd drops a peer
-# whose Bluetooth advertisement never changes and which it cannot reach, and a
-# fresh advertising edge makes it look again.  While this PC is looking and no
-# receiver has answered, rotate the advertisement (the 2.5 s gap is skipped
-# during a transfer) instead of advertising once and waiting.
+# whose Bluetooth advertisement never changes, and a fresh advertising edge makes
+# it look again.
+#
+# The renewal runs on a timer, not only while nobody has answered: a receiver's
+# name says only that this PC can see it, and standing down on that made the
+# phone drop the PC about ten minutes later and take it back on the next
+# renewal -- a flicker.  The silent gap is short for the same reason.
 _keep_warm = NL.join([
     '    def _keep_warm(self):',
-    '        """nekodrop: while this PC is looking and nobody has answered, rotate the',
-    '        Bluetooth advertisement.  iOS\'s sharingd drops a receiver from the AirDrop',
-    '        sheet when the advertisement it woke for never changes and it hears',
-    '        nothing back, and a new advertisement makes it look again; a single',
-    '        advertising edge is not enough on a phone that has rebooted or lost AWDL',
-    '        sync."""',
+    '        """nekodrop: keep the advertisement from going stale while this PC looks.',
+    '',
+    '        iOS\'s sharingd stops looking at a peer whose advertisement never changes,',
+    '        and the peer then drops out of the AirDrop sheet until a fresh advertising',
+    '        edge appears.  Renewing it on a timer prevents that, and it must not',
+    '        depend on whether this PC can name a receiver: the two directions are',
+    '        independent, and standing down as soon as one answered made the phone',
+    '        lose the PC within minutes.',
+    '',
+    '        Only a transfer in progress holds the renewal back, because the silent',
+    '        gap would cut into it.',
+    '        """',
+    '        now = time.monotonic()',
     '        with self._lock:',
-    '            if any(peer.name for peer in self._peers.values()):',
-    '                return',
-    '            now = time.monotonic()',
     '            if any(now < deadline for deadline in self._hold_until.values()):',
     '                return  # a transfer is under way: no gap now',
+    '            if now - self._last_rotation < BEACON_ROTATE_SECONDS:',
+    '                return',
+    '            self._last_rotation = now',
     "        self.repulse_beacon('looking_keepalive')",
     '',
     '',
@@ -2452,12 +2477,15 @@ _hook('engine.py', [
     (
         'BEACON_REPULSE_COOLDOWN_S = 15.0  # nekodrop: min gap between BLE re-pulses' + NL,
         'BEACON_REPULSE_COOLDOWN_S = 20.0  # nekodrop: min gap between BLE re-pulses' + NL +
+        '# nekodrop: how often the advertisement is renewed while looking.' + NL +
+        'BEACON_ROTATE_SECONDS = 60.0' + NL +
         '# nekodrop: unanswered probes in a row before the advertisement is rotated again.' + NL +
         'UNREACHABLE_REPULSE_AFTER = 3' + NL,
     ),
     (
         '        self._last_repulse = 0.0' + NL,
         '        self._last_repulse = 0.0' + NL +
+        '        self._last_rotation = 0.0  # nekodrop: when the advertisement last rotated' + NL +
         '        self._misses = {}  # nekodrop: key -> probes unanswered in a row' + NL,
     ),
     (

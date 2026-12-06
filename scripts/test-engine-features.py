@@ -61,13 +61,17 @@ class KeepWarmTests(unittest.TestCase):
         instance._keep_warm()
         self.assertEqual(beacon.repulse.call_count, 1)
 
-    def test_stays_put_once_a_receiver_answered(self):
+    def test_a_receiver_that_answered_does_not_stop_the_rotation(self):
+        # A name here means this PC can see that receiver, which says nothing about
+        # whether the receiver can see this PC.  Stopping on it made the phone drop
+        # the PC about twelve minutes later and take it back on the next renewal.
         instance, beacon = self.looking()
         peer = engine.Peer('fe80::1', 8770)
         peer.name = 'Phone'
         instance._peers['fe80::1'] = peer
+        instance._last_rotation = 0.0
         instance._keep_warm()
-        self.assertEqual(beacon.repulse.call_count, 0)
+        self.assertEqual(beacon.repulse.call_count, 1)
 
     def test_stays_put_during_a_transfer(self):
         instance, beacon = self.looking()
